@@ -426,6 +426,44 @@ function Assert-CheckpointBasisContract {
     Assert-True ((Assert-FormalPrepareMainBranch -BranchOutput $FormalPrepareSourceHistoryBranch -FixtureMode $true) -eq $FormalPrepareSourceHistoryBranch) 'Source-history fixture branch was rejected.'
 
     Write-Output 'prepare source-history progression seam: PASS anchor=cb9ae02d checkpoint=e9f4520 exact-seven followup=exact-two merge=normal-exact-nine tree=source-equal origin=kind-bound'
+
+    # --- PR #9 實際鏈的精確第二層：e9 → 6969579（單層）→ 2279018，merge [cb9, 2279018] ---
+    # 合成形狀只證明判定邏輯；下方另以本機真實 Git 物件逐段驗證，兩者都要成立。
+    $shFirst = $FormalPrepareSourceHistoryFirstFollowUpHead
+    $shSecond = $FormalPrepareSourceHistorySecondFollowUpHead
+    $shSecondTree = $FormalPrepareSourceHistorySecondFollowUpTree
+    $shRealMerge = '97d4eef2262a5fd460afda6042ec7667f33b938c'
+
+    Assert-True (Test-FormalPrepareSourceHistorySecondFollowUpShape -CurrentHead $shSecond -ParentHeads @($shFirst) -ChangedPaths $FormalPrepareSourceHistoryFollowUpPaths -CurrentTree $shSecondTree) 'Exact second-layer follow-up was rejected.'
+    Assert-True (-not (Test-FormalPrepareSourceHistorySecondFollowUpShape -CurrentHead ('f' * 40) -ParentHeads @($shFirst) -ChangedPaths $FormalPrepareSourceHistoryFollowUpPaths -CurrentTree $shSecondTree)) 'Arbitrary look-alike second-layer head was accepted.'
+    Assert-True (-not (Test-FormalPrepareSourceHistorySecondFollowUpShape -CurrentHead $shSecond -ParentHeads @($shCheckpoint) -ChangedPaths $FormalPrepareSourceHistoryFollowUpPaths -CurrentTree $shSecondTree)) 'Second layer parented directly on e9 was accepted.'
+    Assert-True (-not (Test-FormalPrepareSourceHistorySecondFollowUpShape -CurrentHead $shSecond -ParentHeads @('e' * 40) -ChangedPaths $FormalPrepareSourceHistoryFollowUpPaths -CurrentTree $shSecondTree)) 'Second layer with an unapproved parent was accepted.'
+    Assert-True (-not (Test-FormalPrepareSourceHistorySecondFollowUpShape -CurrentHead $shSecond -ParentHeads @($shFirst, $shAnchor) -ChangedPaths $FormalPrepareSourceHistoryFollowUpPaths -CurrentTree $shSecondTree)) 'Two-parent second layer was accepted.'
+    Assert-True (-not (Test-FormalPrepareSourceHistorySecondFollowUpShape -CurrentHead $shSecond -ParentHeads @($shFirst) -ChangedPaths ($FormalPrepareSourceHistoryFollowUpPaths | Select-Object -Skip 1) -CurrentTree $shSecondTree)) 'Second layer missing a path was accepted.'
+    Assert-True (-not (Test-FormalPrepareSourceHistorySecondFollowUpShape -CurrentHead $shSecond -ParentHeads @($shFirst) -ChangedPaths ($FormalPrepareSourceHistoryFollowUpPaths + 'unexpected.txt') -CurrentTree $shSecondTree)) 'Second layer with an extra path was accepted.'
+    Assert-True (-not (Test-FormalPrepareSourceHistorySecondFollowUpShape -CurrentHead $shSecond -ParentHeads @($shFirst) -ChangedPaths $FormalPrepareSourceHistoryFollowUpPaths -CurrentTree ('d' * 40))) 'Second layer tree drift was accepted.'
+    Assert-True (-not (Test-FormalPrepareSourceHistoryFollowUpShape -ParentHeads @($shFirst) -ChangedPaths $FormalPrepareSourceHistoryFollowUpPaths)) 'Single-layer follow-up shape accepted a second-layer parent; arbitrary depth must stay closed.'
+
+    # 真實 Git 物件：逐段祖先、檔案集合與 tree。
+    Assert-True (Test-FormalPrepareSourceHistoryApprovedFollowUp -Commit $shFirst) 'Real single-layer follow-up 6969579 was rejected.'
+    Assert-True (Test-FormalPrepareSourceHistoryApprovedFollowUp -Commit $shSecond) 'Real second-layer follow-up 2279018 was rejected.'
+    Assert-True (-not (Test-FormalPrepareSourceHistoryApprovedFollowUp -Commit $shCheckpoint)) 'Real e9 checkpoint was accepted as a follow-up source.'
+    Assert-True (-not (Test-FormalPrepareSourceHistoryApprovedFollowUp -Commit $shAnchor)) 'Real cb9 anchor was accepted as a follow-up source.'
+    Assert-True ((Assert-FormalPrepareCheckpointBasis -CurrentHead $shFirst) -eq 'sourcehistory-followup') 'Real 6969579 was not classified as source-history follow-up.'
+    Assert-True ((Assert-FormalPrepareCheckpointBasis -CurrentHead $shSecond) -eq 'sourcehistory-followup') 'Real 2279018 was not classified as source-history follow-up.'
+    Assert-True ((Assert-FormalPrepareCheckpointBasis -CurrentHead $shRealMerge) -eq 'sourcehistory-merge') 'Real PR #9 merge 97d4eef was not classified as source-history merge.'
+
+    # 真實 merge 形狀的反例：父序顛倒、tree 不等於來源、改檔集合不符、來源未核定。
+    Assert-True (Test-FormalPrepareSourceHistoryMergeShape -ParentHeads @($shAnchor, $shSecond) -ChangedPaths $FormalPrepareSourceHistoryCumulativePaths -CurrentTree $shSecondTree -SourceTree $shSecondTree -SourceFollowUpValid $true) 'Real-shaped [cb9, 2279018] merge was rejected.'
+    Assert-True (-not (Test-FormalPrepareSourceHistoryMergeShape -ParentHeads @($shSecond, $shAnchor) -ChangedPaths $FormalPrepareSourceHistoryCumulativePaths -CurrentTree $shSecondTree -SourceTree $shSecondTree -SourceFollowUpValid $true)) 'Reversed [2279018, cb9] merge parent order was accepted.'
+    Assert-True (-not (Test-FormalPrepareSourceHistoryMergeShape -ParentHeads @($shAnchor, $shSecond) -ChangedPaths $FormalPrepareSourceHistoryCumulativePaths -CurrentTree $shCheckpointTree -SourceTree $shSecondTree -SourceFollowUpValid $true)) 'Merge tree differing from the 2279018 source tree was accepted.'
+    Assert-True (-not (Test-FormalPrepareSourceHistoryMergeShape -ParentHeads @($shAnchor, $shSecond) -ChangedPaths ($FormalPrepareSourceHistoryCumulativePaths + 'unexpected.txt') -CurrentTree $shSecondTree -SourceTree $shSecondTree -SourceFollowUpValid $true)) 'Merge with an extra changed path beyond the nine was accepted.'
+    Assert-True (-not (Test-FormalPrepareSourceHistoryMergeShape -ParentHeads @($shAnchor, $shCheckpoint) -ChangedPaths $FormalPrepareSourceHistoryCumulativePaths -CurrentTree $shCheckpointTree -SourceTree $shCheckpointTree -SourceFollowUpValid (Test-FormalPrepareSourceHistoryApprovedFollowUp -Commit $shCheckpoint))) 'Merge sourced directly from e9 (skipping follow-ups) was accepted.'
+
+    Assert-FormalPrepareRepoState -CurrentHead $shSecond -OriginMain $shAnchor -Staged @() -Dirty @() -FixtureMode $true -BasisKind 'sourcehistory-followup'
+    Assert-ThrowsLike { Assert-FormalPrepareRepoState -CurrentHead $shSecond -OriginMain $shSecond -Staged @() -Dirty @() -FixtureMode $true -BasisKind 'sourcehistory-followup' } 'UPGRADE_PREPARE_BASIS_FAIL' 'Second-layer follow-up accepted stale origin equal to itself.'
+
+    Write-Output 'prepare source-history second-follow-up seam: PASS chain=cb9ae02d>e9f4520>6969579>2279018 second=exact-head-parent-two-tree merge=[cb9ae02d,2279018]-nine-source-tree real-objects=checked depth=closed'
 }
 function Assert-BranchGuardContract {
     Assert-True ((Assert-FormalPrepareMainBranch -BranchOutput 'main' -FixtureMode $false) -eq 'main') 'Live main was rejected.'
@@ -525,8 +563,9 @@ function global:git {
             `$rl = (& git.exe -C `$RepoRoot rev-list --parents -n1 `$observedHead 2>`$null | Select-Object -First 1)
             if (`$rl) { `$observedParents = @(([string]`$rl).Trim() -split '\s+' | Select-Object -Skip 1) }
         }
-        # source-history 線最具體，必須先判；follow-up 的 sole parent 是 e9。
+        # source-history 線最具體，必須先判；follow-up 的 sole parent 是 e9，精確第二層為 2279018。
         `$resolvedBranch = if (`$observedHead -eq `$FormalPrepareSourceHistoryCheckpointHead -or
+            `$observedHead -eq `$FormalPrepareSourceHistorySecondFollowUpHead -or
             (`$observedParents.Count -ge 1 -and `$observedParents[0] -eq `$FormalPrepareSourceHistoryCheckpointHead)) {
             `$FormalPrepareSourceHistoryBranch
         }
