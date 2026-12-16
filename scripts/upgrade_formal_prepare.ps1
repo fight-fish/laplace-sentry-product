@@ -128,6 +128,12 @@ $FormalPrepareSourceHistoryFollowUpPaths = @(
     'tests/upgrade_formal_prepare_smoke.ps1'
 )
 $FormalPrepareSourceHistoryCumulativePaths = @($FormalPrepareSourceHistoryCheckpointPaths + $FormalPrepareSourceHistoryFollowUpPaths | Sort-Object -Unique)
+# PR #9 實際合併的來源比單層 follow-up 多一層：e9 → 6969579（單層 follow-up）→ 2279018。
+# 只核定這條已查證的精確延伸；第二層的 HEAD、sole parent、兩檔 path set 與 tree 全部釘死，
+# 不開放任意多層 follow-up，也不接受相似但不同的提交。
+$FormalPrepareSourceHistoryFirstFollowUpHead = '696957922f0bc765e422501145e9011e5f26ce92'
+$FormalPrepareSourceHistorySecondFollowUpHead = '22790187572046c5427d09b6d74b6229ad31a085'
+$FormalPrepareSourceHistorySecondFollowUpTree = '0a5cb0c25a5c5f188953f91c81817068dda1b0fb'
 # payload target：正式升級要送進目標的內容版本，不隨 execution basis 前進而改變。
 $FormalUpgradeTargetCommit = '08bb6641ac042c6ce20ec92501f6814fe9f22fac'
 $FormalPrepareTransactionsParent = Join-Path $env:LOCALAPPDATA 'LaplaceSentryUpgrade\transactions'
@@ -417,6 +423,39 @@ function Test-FormalPrepareSourceHistoryFollowUpShape {
         (Test-FormalPrepareExactPathSet -ExpectedPaths $FormalPrepareSourceHistoryFollowUpPaths -ActualPaths $ChangedPaths))
 }
 
+function Test-FormalPrepareSourceHistorySecondFollowUpShape {
+    # 第二層 follow-up 只認 PR #9 實際的 2279018：exact HEAD、sole parent 為 exact 6969579、
+    # 兩檔 path set、exact tree 四項全中。6969579 本身是否為合法單層 follow-up 由呼叫端遞迴確認。
+    param(
+        [string]$CurrentHead,
+        [string[]]$ParentHeads,
+        [string[]]$ChangedPaths,
+        [string]$CurrentTree
+    )
+    $parents = @($ParentHeads | Where-Object { $_ })
+    return ($CurrentHead -eq $FormalPrepareSourceHistorySecondFollowUpHead -and
+        $parents.Count -eq 1 -and
+        $parents[0] -eq $FormalPrepareSourceHistoryFirstFollowUpHead -and
+        (Test-FormalPrepareExactPathSet -ExpectedPaths $FormalPrepareSourceHistoryFollowUpPaths -ActualPaths $ChangedPaths) -and
+        $CurrentTree -eq $FormalPrepareSourceHistorySecondFollowUpTree)
+}
+
+function Test-FormalPrepareSourceHistoryApprovedFollowUp {
+    # merge 的來源必須是已核定的 follow-up：單層形狀（e9 的直接子提交），
+    # 或精確第二層 2279018 且其父 6969579 經遞迴判定為單層 follow-up。
+    # 遞迴判定失敗會 throw，由 Assert-FormalPrepareCheckpointBasis 的 catch 轉成 basis fail（fail-closed）。
+    param(
+        [Parameter(Mandatory = $true)][string]$Commit,
+        [string]$FailureTag = 'UPGRADE_PREPARE_BASIS_FAIL'
+    )
+    $shape = Get-FormalPrepareCommitShape -Commit $Commit
+    if (Test-FormalPrepareSourceHistoryFollowUpShape -ParentHeads $shape.Parents -ChangedPaths $shape.Paths) { return $true }
+    if (Test-FormalPrepareSourceHistorySecondFollowUpShape -CurrentHead $Commit -ParentHeads $shape.Parents -ChangedPaths $shape.Paths -CurrentTree $shape.Tree) {
+        return ((Assert-FormalPrepareCheckpointBasis -CurrentHead $FormalPrepareSourceHistoryFirstFollowUpHead -FailureTag $FailureTag) -eq 'sourcehistory-followup')
+    }
+    return $false
+}
+
 function Test-FormalPrepareSourceHistoryMergeShape {
     # 正常 merge 的 parents 必須依序為 [cb9, follow-up]；相對 cb9 精確九檔，
     # 且 merge tree 等於 follow-up tree，避免 merge 當下夾帶額外內容。
@@ -515,10 +554,17 @@ function Assert-FormalPrepareCheckpointBasis {
                     return 'sourcehistory-followup'
                 }
             }
+            # 精確第二層 follow-up 沿用 sourcehistory-followup 種類，
+            # 讓 origin／dirty／branch 等依種類分流的守門自動一致套用。
+            if (Test-FormalPrepareSourceHistorySecondFollowUpShape -CurrentHead $CurrentHead -ParentHeads $current.Parents -ChangedPaths $current.Paths -CurrentTree $current.Tree) {
+                if ((Assert-FormalPrepareCheckpointBasis -CurrentHead $FormalPrepareSourceHistoryFirstFollowUpHead -FailureTag $FailureTag) -eq 'sourcehistory-followup') {
+                    return 'sourcehistory-followup'
+                }
+            }
             if ($current.Parents.Count -eq 2 -and $current.Parents[0] -eq $FormalPrepareSourceHistoryAnchorHead) {
                 $sourceHistorySource = $current.Parents[1]
                 $sourceHistorySourceShape = Get-FormalPrepareCommitShape -Commit $sourceHistorySource
-                $sourceHistorySourceValid = Test-FormalPrepareSourceHistoryFollowUpShape -ParentHeads $sourceHistorySourceShape.Parents -ChangedPaths $sourceHistorySourceShape.Paths
+                $sourceHistorySourceValid = Test-FormalPrepareSourceHistoryApprovedFollowUp -Commit $sourceHistorySource -FailureTag $FailureTag
                 $sourceHistoryChanged = @(Get-GitOutput -Arguments @('diff', '--name-only', $FormalPrepareSourceHistoryAnchorHead, $CurrentHead) | ForEach-Object { ([string]$_).Replace('\', '/') })
                 if ((Assert-FormalPrepareCheckpointBasis -CurrentHead $FormalPrepareSourceHistoryCheckpointHead -FailureTag $FailureTag) -eq 'sourcehistory-checkpoint' -and
                     (Test-FormalPrepareSourceHistoryMergeShape -ParentHeads $current.Parents -ChangedPaths $sourceHistoryChanged -CurrentTree $current.Tree -SourceTree $sourceHistorySourceShape.Tree -SourceFollowUpValid $sourceHistorySourceValid)) {
